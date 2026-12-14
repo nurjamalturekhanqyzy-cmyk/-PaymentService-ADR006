@@ -1,0 +1,57 @@
+name: Architecture CI and SemVer
+on:
+  push:
+    branches: [main, ci-versioning]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  ci-verify-and-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Build and architecture tests
+        run: mvn -B clean verify
+      - name: Calculate SemVer
+        id: semver
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          LAST_TAG=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "$HEAD_SHA" 2>/dev/null || echo v1.0.0)
+          [[ "$LAST_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          IFS=. read -r MAJOR MINOR PATCH <<< "${LAST_TAG#v}"
+          MSG=$(git log -1 --format=%B "$HEAD_SHA")
+          if grep -qiE 'BREAKING CHANGE|!:' <<< "$MSG"; then
+            MAJOR=$((MAJOR+1)); MINOR=0; PATCH=0; TYPE=MAJOR
+          elif grep -qiE '^feat(\([^)]*\))?:' <<< "$MSG"; then
+            MINOR=$((MINOR+1)); PATCH=0; TYPE=MINOR
+          else
+            PATCH=$((PATCH+1)); TYPE=PATCH
+          fi
+          VER="v$MAJOR.$MINOR.$PATCH"
+          echo "next_version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Detected change: $TYPE -> Next version: $VER"
+      - name: Package release artifact
+        env:
+          VER: ${{ steps.semver.outputs.next_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          mapfile -t jars < <(find target -maxdepth 1 -type f -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*-plain.jar')
+          test "${#jars[@]}" -eq 1
+          cp "${jars[0]}" "release/payment-service-${VER}.jar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: payment-service-${{ steps.semver.outputs.next_version }}
+          path: release/*.jar
+          if-no-files-found: error

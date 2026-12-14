@@ -1,0 +1,6 @@
+target/
+release/
+.idea/
+*.iml
+.env
+*.log
